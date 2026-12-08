@@ -1,0 +1,11 @@
+bin/
+obj/
+.vs/
+*.user
+*.suo
+*.pdb
+*.log
+out*/
+release/
+publish/
+AeroClean.exe
