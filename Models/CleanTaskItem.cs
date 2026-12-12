@@ -9,6 +9,7 @@ namespace AeroClean.Models
         Scanning,
         Running,
         Done,
+        Warning,
         Skipped,
         Error
     }
@@ -21,7 +22,9 @@ namespace AeroClean.Models
         private string _statusText = "就绪";
         private TaskRunState _state = TaskRunState.Idle;
         private long _scannedBytes;
+        private long _attemptedBytes;
         private long _freedBytes;
+        private string? _statusDetail;
 
         public string Id { get; set; } = string.Empty;
         public string Title { get; set; } = string.Empty;
@@ -65,10 +68,22 @@ namespace AeroClean.Models
             set { if (_scannedBytes != value) { _scannedBytes = value; OnPropertyChanged(); } }
         }
 
+        public long AttemptedBytes
+        {
+            get => _attemptedBytes;
+            set { if (_attemptedBytes != value) { _attemptedBytes = value; OnPropertyChanged(); } }
+        }
+
         public long FreedBytes
         {
             get => _freedBytes;
             set { if (_freedBytes != value) { _freedBytes = value; OnPropertyChanged(); } }
+        }
+
+        public string? StatusDetail
+        {
+            get => _statusDetail;
+            set { if (_statusDetail != value) { _statusDetail = value; OnPropertyChanged(); } }
         }
 
         public event PropertyChangedEventHandler? PropertyChanged;

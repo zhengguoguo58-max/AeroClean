@@ -80,7 +80,7 @@
                                    RenderOptions.BitmapScalingMode="HighQuality" VerticalAlignment="Center"/>
                             <StackPanel VerticalAlignment="Center">
                                 <TextBlock Text="AeroClean" FontSize="17.5" FontWeight="Bold" Foreground="{StaticResource TextPrimaryBrush}"/>
-                                <TextBlock Text="Aero Studio · v1.0" FontSize="11" Foreground="{StaticResource TextMutedBrush}" Margin="0,1,0,0"/>
+                                <TextBlock Text="Aero Studio · v1.1" FontSize="11" Foreground="{StaticResource TextMutedBrush}" Margin="0,1,0,0"/>
                             </StackPanel>
                         </StackPanel>
 
@@ -201,7 +201,7 @@
 
                             <Ellipse x:Name="StatusDot" Grid.Column="0" Width="7" Height="7" Fill="#E4E4E7"
                                      VerticalAlignment="Center" Margin="0,0,10,0"/>
-                            <TextBlock x:Name="BottomStatusText" Grid.Column="1" Text="AeroClean v1.0 已就绪"
+                            <TextBlock x:Name="BottomStatusText" Grid.Column="1" Text="AeroClean v1.1 已就绪"
                                        FontSize="12" Foreground="{StaticResource TextSecondaryBrush}"
                                        VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                             <Button Grid.Column="2" Content="详细日志" Style="{StaticResource GhostButtonStyle}"
@@ -317,7 +317,8 @@
                                                 <DataTemplate DataType="{x:Type models:CleanTaskItem}">
                                                     <StackPanel>
                                                         <Border x:Name="RowBorder" Background="Transparent" CornerRadius="16"
-                                                                Padding="12,11" Margin="2,1">
+                                                                Padding="12,11" Margin="2,1"
+                                                                ToolTip="{Binding StatusDetail}">
                                                             <Grid>
                                                                 <Grid.ColumnDefinitions>
                                                                     <ColumnDefinition Width="48"/>
@@ -393,6 +394,12 @@
                                                                                 <DataTrigger Binding="{Binding State}" Value="Running">
                                                                                     <Setter Property="Foreground" Value="#E4E4E7"/>
                                                                                 </DataTrigger>
+                                                                                <DataTrigger Binding="{Binding State}" Value="Warning">
+                                                                                    <Setter Property="Foreground" Value="#FBBF24"/>
+                                                                                </DataTrigger>
+                                                                                <DataTrigger Binding="{Binding State}" Value="Error">
+                                                                                    <Setter Property="Foreground" Value="#FCA5A5"/>
+                                                                                </DataTrigger>
                                                                             </Style.Triggers>
                                                                         </Style>
                                                                     </TextBlock.Style>
@@ -413,8 +420,11 @@
                                                                                 <DataTrigger Binding="{Binding State}" Value="Done">
                                                                                     <Setter Property="Background" Value="#28FFFFFF"/>
                                                                                 </DataTrigger>
+                                                                                <DataTrigger Binding="{Binding State}" Value="Warning">
+                                                                                    <Setter Property="Background" Value="#28F59E0B"/>
+                                                                                </DataTrigger>
                                                                                 <DataTrigger Binding="{Binding State}" Value="Error">
-                                                                                    <Setter Property="Background" Value="#20FFFFFF"/>
+                                                                                    <Setter Property="Background" Value="#2AEF4444"/>
                                                                                 </DataTrigger>
                                                                             </Style.Triggers>
                                                                         </Style>
@@ -433,8 +443,11 @@
                                                                                     <DataTrigger Binding="{Binding State}" Value="Done">
                                                                                         <Setter Property="Foreground" Value="#FFFFFF"/>
                                                                                     </DataTrigger>
+                                                                                    <DataTrigger Binding="{Binding State}" Value="Warning">
+                                                                                        <Setter Property="Foreground" Value="#FBBF24"/>
+                                                                                    </DataTrigger>
                                                                                     <DataTrigger Binding="{Binding State}" Value="Error">
-                                                                                        <Setter Property="Foreground" Value="#D4D4D8"/>
+                                                                                        <Setter Property="Foreground" Value="#FCA5A5"/>
                                                                                     </DataTrigger>
                                                                                 </Style.Triggers>
                                                                             </Style>
@@ -640,7 +653,7 @@
                                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                                 <TextBlock Text="AeroClean" FontSize="22" FontWeight="Bold" Foreground="{StaticResource TextPrimaryBrush}"/>
                                                 <Border Background="#18FFFFFF" CornerRadius="10" Padding="9,2.5" Margin="10,0,0,0" VerticalAlignment="Center">
-                                                    <TextBlock Text="v1.0 · 极简零依赖" FontSize="11" FontWeight="SemiBold" Foreground="#D4D4D8"/>
+                                                    <TextBlock Text="v1.1 · 极简零依赖" FontSize="11" FontWeight="SemiBold" Foreground="#D4D4D8"/>
                                                 </Border>
                                             </StackPanel>
                                             <TextBlock Text="轻于云，灵动于界 —— Fly Beyond Your Desktop." FontSize="13"

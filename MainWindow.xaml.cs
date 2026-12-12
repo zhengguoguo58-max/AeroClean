@@ -75,7 +75,7 @@ namespace AeroClean
             UpdateSelectedCounts();
             RefreshDriveInfo();
             StartAmbientLightMotion();
-            AppendLog($"AeroClean v1.0 已就绪（系统盘 {CleanEngine.SystemDriveLetter}）。点击“扫描空间”或“一键清理”。");
+            AppendLog($"AeroClean v1.1 已就绪（系统盘 {CleanEngine.SystemDriveLetter}）。点击“扫描空间”或“一键清理”。");
         }
 
         // --- Dynamic Monochrome Lighting Effects ---
@@ -191,7 +191,7 @@ namespace AeroClean
             {
                 Id = "temp",
                 Title = "用户与系统临时文件",
-                Subtitle = @"%TEMP% 与 Windows\Temp（自动保护近 10 分钟新建文件与软链接）",
+                Subtitle = @"%TEMP% 与 Windows\Temp（保护近 10 分钟新建/修改的文件与新建目录）",
                 IconGlyph = "\uE8B7",
                 IsSelected = true,
                 IsRecommended = true
@@ -247,14 +247,18 @@ namespace AeroClean
                 IsRecommended = true
             });
 
+            var unpackedDriverMatches = CleanEngine.GetUnpackedDriverPackageMatches();
             _tasks.Add(new CleanTaskItem
             {
                 Id = "drivers",
                 Title = "旧驱动安装包与冗余驱动",
-                Subtitle = "清理驱动解压残留目录，并安全移除未使用的旧版重复驱动包",
+                Subtitle = unpackedDriverMatches.Count > 0
+                    ? $"已识别 {unpackedDriverMatches.Count} 个经签名校验的驱动安装包子目录（默认不勾选，执行前需确认路径）"
+                    : "仅清理经数字签名与结构双重校验的驱动安装包子目录（默认不勾选），并移除闲置旧版驱动",
                 IconGlyph = "\uE964",
-                IsSelected = true,
-                IsRecommended = true
+                IsSelected = false,
+                IsRecommended = false,
+                StatusDetail = FormatDriverMatchesTooltip(unpackedDriverMatches)
             });
 
             if (_detectedBrowsers.Count > 0)
@@ -266,7 +270,8 @@ namespace AeroClean
                     Subtitle = "已检测到: " + string.Join(" / ", _detectedBrowsers.Select(b => b.DisplayName)) + "（绝不碰登录态与书签）",
                     IconGlyph = "\uE774",
                     IsSelected = true,
-                    IsRecommended = true
+                    IsRecommended = true,
+                    StatusDetail = FormatTargetPathsTooltip("待清理浏览器缓存路径", _detectedBrowsers.SelectMany(b => b.CachePaths))
                 });
             }
 
@@ -279,7 +284,8 @@ namespace AeroClean
                     Subtitle = "已检测到: " + string.Join(" / ", _detectedGpuCaches.Select(g => g.VendorName)) + "（删除后游戏/应用会自动重建）",
                     IconGlyph = "\uE7F4",
                     IsSelected = true,
-                    IsRecommended = true
+                    IsRecommended = true,
+                    StatusDetail = FormatTargetPathsTooltip("待清理显卡着色器路径", _detectedGpuCaches.SelectMany(g => g.CachePaths))
                 });
             }
 
@@ -289,10 +295,11 @@ namespace AeroClean
                 {
                     Id = "wechat_qq",
                     Title = $"{string.Join(" / ", _detectedWeChatQqNames)} 纯缓存",
-                    Subtitle = "仅清系统盘上的 Cache / Temp 临时缓存，绝不动聊天记录、图片、视频与文件",
+                    Subtitle = $"已识别 {_detectedWeChatQqPaths.Count} 个纯缓存子目录（悬停查看具体路径），绝不动聊天记录与文件",
                     IconGlyph = "\uE8BD",
                     IsSelected = true,
-                    IsRecommended = true
+                    IsRecommended = true,
+                    StatusDetail = FormatTargetPathsTooltip("待清理微信/QQ 缓存路径", _detectedWeChatQqPaths)
                 });
             }
 
@@ -349,7 +356,7 @@ namespace AeroClean
                     IsSelected = false,
                     IsRecommended = false,
                     IsSlowTask = true,
-                    SizeText = CleanEngine.FormatBytes(hiberSize)
+                    SizeText = $"约 {CleanEngine.FormatBytes(hiberSize)}"
                 });
             }
 
@@ -402,7 +409,7 @@ namespace AeroClean
             if (target == "clean")
             {
                 PageHeaderTitle.Text = "空间清理";
-                PageHeaderSub.Text = "仅清无用缓存与系统冗余，绝不碰个人文档、聊天记录与注册表";
+                PageHeaderSub.Text = "仅清无用缓存与系统冗余，绝不碰个人文档与聊天记录（常规清理不触碰注册表）";
             }
             else if (target == "large")
             {
@@ -588,31 +595,39 @@ namespace AeroClean
                     {
                         task.SizeText = $"{_detectedDevTools.Count} 项工具";
                         task.StatusText = "就绪";
+                        task.StatusDetail = null;
                         task.State = TaskRunState.Idle;
                     }
                     else if (task.Id == "dism")
                     {
                         task.SizeText = "系统组件";
                         task.StatusText = "可选";
+                        task.StatusDetail = null;
                         task.State = TaskRunState.Idle;
                     }
                     else if (task.Id == "restorepoints")
                     {
                         task.SizeText = "卷影副本";
                         task.StatusText = "可选";
+                        task.StatusDetail = null;
                         task.State = TaskRunState.Idle;
                     }
                     else
                     {
                         if (task.IsSelected) totalScanned += bytes;
-                        task.SizeText = CleanEngine.FormatBytes(bytes);
-                        task.StatusText = bytes > 0 ? "可清理" : "很干净";
+                        task.SizeText = bytes > 0 ? $"约 {CleanEngine.FormatBytes(bytes)}" : "0 B";
+                        task.StatusText = bytes > 0 ? "预估可清" : "很干净";
+                        string? pathList = GetTaskTargetPathsTooltip(task.Id);
+                        string? estimateLine = bytes > 0
+                            ? $"扫描预估：{CleanEngine.FormatBytes(bytes)}（可能包含运行中进程锁定或受保护的文件）"
+                            : null;
+                        task.StatusDetail = CombineTooltipLines(estimateLine, pathList);
                         task.State = TaskRunState.Idle;
                     }
                 }
 
-                OverallStatusText.Text = $"扫描完成，已勾选项目预估可释放约 {CleanEngine.FormatBytes(totalScanned)}";
-                AppendLog($"扫描完成：已勾选项目预估可清理约 {CleanEngine.FormatBytes(totalScanned)}。");
+                OverallStatusText.Text = $"扫描完成，已勾选项目预估约 {CleanEngine.FormatBytes(totalScanned)}（含可能被占用项）";
+                AppendLog($"扫描完成：已勾选项目预估可清理约 {CleanEngine.FormatBytes(totalScanned)}（实际释放量可能因文件占用或访问权限而有所不同）。");
             }
             catch (OperationCanceledException)
             {
@@ -702,6 +717,27 @@ namespace AeroClean
                 return;
             }
 
+            if (selected.Any(t => t.Id == "drivers"))
+            {
+                var driverMatches = CleanEngine.GetUnpackedDriverPackageMatches();
+                if (driverMatches.Count > 0)
+                {
+                    const int maxPreview = 8;
+                    var pathLines = driverMatches.Take(maxPreview)
+                        .Select(m => $"• {m.Path}\n  依据：{m.MatchEvidence}")
+                        .ToList();
+                    if (driverMatches.Count > maxPreview)
+                        pathLines.Add($"… 以及其余 {driverMatches.Count - maxPreview} 个目录");
+
+                    var r = MessageBox.Show(
+                        $"你勾选了「旧驱动安装包与冗余驱动」。\n即将清空以下经签名与结构校验的驱动安装包子目录（请确认其中未存放个人文件）：\n\n{string.Join("\n", pathLines)}\n\n此外还会通过 pnputil 安全移除闲置的旧版重复驱动包。\n确定继续吗？",
+                        "AeroClean - 驱动清理路径确认",
+                        MessageBoxButton.YesNo,
+                        MessageBoxImage.Warning);
+                    if (r != MessageBoxResult.Yes) return;
+                }
+            }
+
             if (selected.Any(t => t.Id == "winold"))
             {
                 var r = MessageBox.Show(
@@ -729,7 +765,7 @@ namespace AeroClean
                 {
                     string names = string.Join("、", runningBrowsers.Select(b => b.DisplayName));
                     var res = MessageBox.Show(
-                        $"检测到以下浏览器正在运行（含后台进程）：\n{names}\n\n是否先关闭这些浏览器以便更彻底地清理缓存？\n选择“否”将继续清理未锁定的文件。",
+                        $"检测到以下浏览器正在运行（含后台进程）：\n{names}\n\n是否先请求这些浏览器正常退出，以便更彻底地清理缓存？\n选择“否”将继续清理未锁定的文件。",
                         "AeroClean - 浏览器正在运行",
                         MessageBoxButton.YesNoCancel,
                         MessageBoxImage.Question);
@@ -737,8 +773,32 @@ namespace AeroClean
                     if (res == MessageBoxResult.Cancel) return;
                     if (res == MessageBoxResult.Yes)
                     {
-                        AppendLog($"正在关闭浏览器进程：{names}...");
-                        await Task.Run(() => CleanEngine.CloseBrowserProcesses(runningBrowsers));
+                        AppendLog($"正在请求浏览器正常退出：{names}...");
+                        var stillRunning = await Task.Run(() => CleanEngine.RequestGracefulBrowserClose(runningBrowsers, 5000));
+                        if (stillRunning.Count > 0)
+                        {
+                            string remainingNames = string.Join("、", stillRunning.Select(b => b.DisplayName));
+                            var forceRes = MessageBox.Show(
+                                $"以下浏览器在等待 5 秒后仍未完全退出（可能存在未保存页面或后台常驻进程）：\n{remainingNames}\n\n是否强制结束这些浏览器进程？\n• 选择“是”：强制结束（可能导致未保存内容丢失）\n• 选择“否”：不强制结束，仅清理未锁定的缓存\n• 选择“取消”：取消本次清理",
+                                "AeroClean - 浏览器未完全退出",
+                                MessageBoxButton.YesNoCancel,
+                                MessageBoxImage.Warning);
+
+                            if (forceRes == MessageBoxResult.Cancel) return;
+                            if (forceRes == MessageBoxResult.Yes)
+                            {
+                                AppendLog($"用户确认强制结束浏览器进程：{remainingNames}...");
+                                await Task.Run(() => CleanEngine.ForceCloseBrowserProcesses(stillRunning));
+                            }
+                            else
+                            {
+                                AppendLog($"保留运行中的浏览器（{remainingNames}），将继续清理未锁定的缓存。");
+                            }
+                        }
+                        else
+                        {
+                            AppendLog($"浏览器已正常退出：{names}。");
+                        }
                     }
                 }
             }
@@ -749,6 +809,11 @@ namespace AeroClean
             SetBusy(true, "正在清理选中的项目...");
             var (freeBefore, _) = CleanEngine.GetSystemDriveSpace();
             AppendLog($"开始清理（共 {selected.Count} 项），当前 {CleanEngine.SystemDriveLetter} 盘可用 {CleanEngine.FormatBytes(freeBefore)}。");
+
+            int failedCount = 0;
+            int warningCount = 0;
+            long totalAttempted = 0;
+            long totalTaskFreed = 0;
 
             try
             {
@@ -764,17 +829,69 @@ namespace AeroClean
                     ct.ThrowIfCancellationRequested();
                     task.State = TaskRunState.Running;
                     task.StatusText = "清理中";
+                    task.StatusDetail = null;
                     OverallStatusText.Text = $"正在清理：{task.Title}...";
                     AppendLog($"-> 正在执行：{task.Title}");
 
                     try
                     {
-                        long freed = await ExecuteCleanTaskAsync(task.Id, ct);
-                        task.FreedBytes = freed;
-                        task.State = TaskRunState.Done;
-                        task.StatusText = "已完成";
-                        task.SizeText = freed > 0 ? $"已清 {CleanEngine.FormatBytes(freed)}" : "已完成";
-                        AppendLog($"   完成 {task.Title}（释放约 {CleanEngine.FormatBytes(freed)}）");
+                        CleanOperationResult result = await ExecuteCleanTaskAsync(task.Id, ct);
+                        long attempted = result.AttemptedBytes > 0 ? result.AttemptedBytes : task.ScannedBytes;
+                        task.AttemptedBytes = attempted;
+                        task.FreedBytes = result.FreedBytes;
+                        totalAttempted += attempted;
+                        totalTaskFreed += result.FreedBytes;
+
+                        if (result.HasWarning)
+                        {
+                            warningCount++;
+                            task.State = TaskRunState.Warning;
+                            task.StatusText = "需注意";
+                        }
+                        else
+                        {
+                            task.State = TaskRunState.Done;
+                            task.StatusText = "已完成";
+                        }
+
+                        if (result.FreedBytes > 0)
+                        {
+                            task.SizeText = attempted > result.FreedBytes && result.TotalSkippedCount > 0
+                                ? $"实释 {CleanEngine.FormatBytes(result.FreedBytes)} / 试 {CleanEngine.FormatBytes(attempted)}"
+                                : $"实释 {CleanEngine.FormatBytes(result.FreedBytes)}";
+                        }
+                        else if (attempted > 0)
+                        {
+                            task.SizeText = $"实释 0 B / 试 {CleanEngine.FormatBytes(attempted)}";
+                        }
+                        else
+                        {
+                            task.SizeText = result.HasWarning ? "已完成(有警告)" : "已完成";
+                        }
+
+                        var detailParts = new List<string>();
+                        if (attempted > 0 || result.FreedBytes > 0)
+                        {
+                            detailParts.Add($"尝试清理：{CleanEngine.FormatBytes(attempted)}");
+                            detailParts.Add($"实际释放：{CleanEngine.FormatBytes(result.FreedBytes)}");
+                        }
+                        if (result.TotalSkippedCount > 0)
+                        {
+                            detailParts.Add($"跳过/失败统计：{FormatSkipBreakdown(result)}");
+                        }
+                        if (result.HasWarning)
+                        {
+                            detailParts.Add($"警告：{result.WarningMessage}");
+                        }
+                        task.StatusDetail = detailParts.Count > 0 ? string.Join("\n", detailParts) : null;
+
+                        string skipNote = result.TotalSkippedCount > 0
+                            ? $"，{FormatSkipBreakdown(result)}"
+                            : string.Empty;
+                        string warnNote = result.HasWarning
+                            ? $" [警告：{result.WarningMessage}]"
+                            : string.Empty;
+                        AppendLog($"   完成 {task.Title}（尝试清理 {CleanEngine.FormatBytes(attempted)}，实际释放 {CleanEngine.FormatBytes(result.FreedBytes)}{skipNote}）{warnNote}");
                     }
                     catch (OperationCanceledException)
                     {
@@ -782,9 +899,12 @@ namespace AeroClean
                     }
                     catch (Exception ex)
                     {
+                        failedCount++;
                         task.State = TaskRunState.Error;
-                        task.StatusText = "异常";
-                        AppendLog($"   [错误] {task.Title}: {ex.Message}");
+                        task.StatusText = "失败";
+                        task.SizeText = "执行失败";
+                        task.StatusDetail = ex.Message;
+                        AppendLog($"   [失败] {task.Title}: {ex.Message}");
                     }
 
                     RefreshDriveInfo();
@@ -796,8 +916,18 @@ namespace AeroClean
 
                 FreedBadge.Visibility = Visibility.Visible;
                 FreedBadgeText.Text = $"本次已释放 {CleanEngine.FormatBytes(_sessionFreedBytes)}";
-                OverallStatusText.Text = $"清理完成！本次 {CleanEngine.SystemDriveLetter} 盘实际净释放 {CleanEngine.FormatBytes(actualDelta)}";
-                AppendLog($"全部清理完成！{CleanEngine.SystemDriveLetter} 盘剩余 {CleanEngine.FormatBytes(freeAfter)}，净释放 {CleanEngine.FormatBytes(actualDelta)}。");
+                if (failedCount > 0 || warningCount > 0)
+                {
+                    var issueParts = new List<string>();
+                    if (failedCount > 0) issueParts.Add($"{failedCount} 项失败");
+                    if (warningCount > 0) issueParts.Add($"{warningCount} 项需注意");
+                    OverallStatusText.Text = $"清理完成（{string.Join("，", issueParts)}），{CleanEngine.SystemDriveLetter} 盘实际净释放 {CleanEngine.FormatBytes(actualDelta)}";
+                }
+                else
+                {
+                    OverallStatusText.Text = $"清理完成！{CleanEngine.SystemDriveLetter} 盘实际净释放 {CleanEngine.FormatBytes(actualDelta)}";
+                }
+                AppendLog($"全部清理完成（失败 {failedCount} 项，警告 {warningCount} 项）！尝试清理约 {CleanEngine.FormatBytes(totalAttempted)}，任务实际释放 {CleanEngine.FormatBytes(totalTaskFreed)}，{CleanEngine.SystemDriveLetter} 盘净释放 {CleanEngine.FormatBytes(actualDelta)}（剩余 {CleanEngine.FormatBytes(freeAfter)}）。");
             }
             catch (OperationCanceledException)
             {
@@ -813,7 +943,66 @@ namespace AeroClean
             }
         }
 
-        private async Task<long> ExecuteCleanTaskAsync(string id, CancellationToken ct)
+        private static string FormatSkipBreakdown(CleanOperationResult result)
+        {
+            var parts = new List<string>();
+            if (result.SkippedFileCount > 0) parts.Add($"文件跳过/锁定 {result.SkippedFileCount} 个");
+            if (result.SkippedDirAccessCount > 0) parts.Add($"目录访问失败 {result.SkippedDirAccessCount} 个");
+            if (result.SkippedDirDeleteCount > 0) parts.Add($"目录删除失败 {result.SkippedDirDeleteCount} 个");
+            return string.Join("，", parts);
+        }
+
+        private static string? FormatTargetPathsTooltip(string header, IEnumerable<string> paths)
+        {
+            var list = paths.Where(p => !string.IsNullOrWhiteSpace(p)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            if (list.Count == 0) return null;
+            const int maxShown = 8;
+            var lines = new List<string> { $"{header}（共 {list.Count} 处）：" };
+            foreach (var p in list.Take(maxShown))
+                lines.Add($"• {p}");
+            if (list.Count > maxShown)
+                lines.Add($"… 以及其余 {list.Count - maxShown} 处路径");
+            return string.Join("\n", lines);
+        }
+
+        private static string? FormatDriverMatchesTooltip(IEnumerable<DriverPackageMatch> matches)
+        {
+            var list = matches.ToList();
+            if (list.Count == 0) return null;
+            const int maxShown = 8;
+            var lines = new List<string> { $"待清理驱动安装包子目录（共 {list.Count} 处）：" };
+            foreach (var m in list.Take(maxShown))
+                lines.Add($"• {m.Path}（{m.MatchEvidence}）");
+            if (list.Count > maxShown)
+                lines.Add($"… 以及其余 {list.Count - maxShown} 处路径");
+            return string.Join("\n", lines);
+        }
+
+        private string? GetTaskTargetPathsTooltip(string taskId)
+        {
+            switch (taskId)
+            {
+                case "drivers":
+                    return FormatDriverMatchesTooltip(CleanEngine.GetUnpackedDriverPackageMatches());
+                case "browsers":
+                    return FormatTargetPathsTooltip("待清理浏览器缓存路径", _detectedBrowsers.SelectMany(b => b.CachePaths));
+                case "gpu":
+                    return FormatTargetPathsTooltip("待清理显卡着色器路径", _detectedGpuCaches.SelectMany(g => g.CachePaths));
+                case "wechat_qq":
+                    return FormatTargetPathsTooltip("待清理微信/QQ 缓存路径", _detectedWeChatQqPaths);
+                default:
+                    return null;
+            }
+        }
+
+        private static string? CombineTooltipLines(string? first, string? second)
+        {
+            if (string.IsNullOrWhiteSpace(first)) return second;
+            if (string.IsNullOrWhiteSpace(second)) return first;
+            return first + "\n" + second;
+        }
+
+        private async Task<CleanOperationResult> ExecuteCleanTaskAsync(string id, CancellationToken ct)
         {
             switch (id)
             {
@@ -855,43 +1044,57 @@ namespace AeroClean
                 case "browsers":
                     return await Task.Run(() =>
                     {
-                        long sum = 0;
+                        var total = CleanOperationResult.Empty;
                         foreach (var b in _detectedBrowsers)
                             foreach (var p in b.CachePaths)
-                                sum += CleanEngine.ClearDirectoryContents(p, ct);
-                        return sum;
+                                total += CleanEngine.ClearDirectoryContents(p, ct);
+                        return total;
                     }, ct);
 
                 case "gpu":
                     return await Task.Run(() =>
                     {
-                        long sum = 0;
+                        var total = CleanOperationResult.Empty;
                         foreach (var g in _detectedGpuCaches)
                             foreach (var p in g.CachePaths)
-                                sum += CleanEngine.ClearDirectoryContents(p, ct);
-                        return sum;
+                                total += CleanEngine.ClearDirectoryContents(p, ct);
+                        return total;
                     }, ct);
 
                 case "wechat_qq":
                     return await Task.Run(() =>
                     {
-                        long sum = 0;
+                        var total = CleanOperationResult.Empty;
                         foreach (var p in _detectedWeChatQqPaths)
-                            sum += CleanEngine.ClearDirectoryContents(p, ct);
-                        return sum;
+                            total += CleanEngine.ClearDirectoryContents(p, ct);
+                        return total;
                     }, ct);
 
                 case "devtools":
                 {
                     var (beforeFree, _) = CleanEngine.GetSystemDriveSpace();
+                    var failedTools = new List<string>();
                     foreach (var tool in _detectedDevTools)
                     {
                         ct.ThrowIfCancellationRequested();
                         AppendLog($"   运行 {tool.Name} {tool.Arguments}...");
-                        await CleanEngine.RunHiddenCommandAsync(tool.FileName, tool.Arguments, line => AppendLog($"   [{tool.Name}] {line}"), ct);
+                        var res = await CleanEngine.RunHiddenCommandWithResultAsync(tool.FileName, tool.Arguments, line => AppendLog($"   [{tool.Name}] {line}"), ct);
+                        if (!res.Succeeded)
+                        {
+                            string detail = string.IsNullOrWhiteSpace(res.DiagnosticSummary) ? string.Empty : $" - {res.DiagnosticSummary}";
+                            failedTools.Add($"{tool.Name}(退出码 {res.ExitCode})");
+                            AppendLog($"   [错误] {tool.Name} 清理失败（退出码 {res.ExitCode}{detail}）");
+                        }
+                    }
+                    if (failedTools.Count > 0)
+                    {
+                        throw new InvalidOperationException($"部分开发工具缓存清理失败：{string.Join("、", failedTools)}");
                     }
                     var (afterFree, _) = CleanEngine.GetSystemDriveSpace();
-                    return Math.Max(0, afterFree - beforeFree);
+                    return new CleanOperationResult
+                    {
+                        FreedBytes = Math.Max(0, afterFree - beforeFree)
+                    };
                 }
 
                 case "winold":
@@ -907,17 +1110,24 @@ namespace AeroClean
                 {
                     var (beforeFree, _) = CleanEngine.GetSystemDriveSpace();
                     AppendLog("   正在运行 DISM 组件清理，可能需要几分钟...");
-                    await CleanEngine.RunHiddenCommandAsync(
+                    var res = await CleanEngine.RunHiddenCommandWithResultAsync(
                         "DISM.exe",
                         "/Online /Cleanup-Image /StartComponentCleanup",
                         line => AppendLog($"   [DISM] {line}"),
                         ct);
+                    // 0 = success, 3010 = ERROR_SUCCESS_REBOOT_REQUIRED
+                    CleanEngine.EnsureCommandSucceeded(res, "DISM 组件清理", 3010);
+                    if (res.ExitCode == 3010)
+                        AppendLog("   [提示] DISM 组件清理已完成，需要重启系统以彻底生效。");
                     var (afterFree, _) = CleanEngine.GetSystemDriveSpace();
-                    return Math.Max(0, afterFree - beforeFree);
+                    return new CleanOperationResult
+                    {
+                        FreedBytes = Math.Max(0, afterFree - beforeFree)
+                    };
                 }
 
                 default:
-                    return 0;
+                    return CleanOperationResult.Empty;
             }
         }
 

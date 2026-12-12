@@ -9,3 +9,4 @@ out*/
 release/
 publish/
 AeroClean.exe
+.codegraph/
