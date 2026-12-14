@@ -9,7 +9,7 @@
     <ApplicationIcon>Assets\AeroClean.ico</ApplicationIcon>
     <AssemblyName>AeroClean</AssemblyName>
     <Product>AeroClean</Product>
-    <Version>1.1.0</Version>
+    <Version>1.2.0</Version>
     <Description>AeroClean - Zero-Dependency Lightweight Windows System Drive Cleaner</Description>
   </PropertyGroup>
 

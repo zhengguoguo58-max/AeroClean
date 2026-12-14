@@ -54,12 +54,17 @@ namespace AeroClean
             try
             {
                 var hwnd = new WindowInteropHelper(this).Handle;
-                int dark = 1; // DWMWA_USE_IMMERSIVE_DARK_MODE
-                DwmSetWindowAttribute(hwnd, 20, ref dark, sizeof(int));
-                int pref = 2; // DWMWCP_ROUND
+                int dark = 1; // DWMWA_USE_IMMERSIVE_DARK_MODE (Win10 2004+/Win11=20, Win10 1809/1903=19)
+                if (DwmSetWindowAttribute(hwnd, 20, ref dark, sizeof(int)) != 0)
+                {
+                    DwmSetWindowAttribute(hwnd, 19, ref dark, sizeof(int));
+                }
+                int pref = 2; // DWMWCP_ROUND (Win11+)
                 DwmSetWindowAttribute(hwnd, 33, ref pref, sizeof(int));
             }
             catch { }
+
+            FitWindowToWorkArea();
 
             SidebarDriveTitle.Text = $"系统盘 ({CleanEngine.SystemDriveLetter})";
 
@@ -75,12 +80,38 @@ namespace AeroClean
             UpdateSelectedCounts();
             RefreshDriveInfo();
             StartAmbientLightMotion();
-            AppendLog($"AeroClean v1.1 已就绪（系统盘 {CleanEngine.SystemDriveLetter}）。点击“扫描空间”或“一键清理”。");
+            AppendLog($"AeroClean v1.2 已就绪（系统盘 {CleanEngine.SystemDriveLetter}）。点击“扫描空间”或“一键清理”。");
         }
 
-        // --- Dynamic Monochrome Lighting Effects ---
+        // --- Environment-Aware Window Sizing & Dynamic Lighting ---
+        private void FitWindowToWorkArea()
+        {
+            try
+            {
+                var work = SystemParameters.WorkArea;
+                if (work.Width <= 0 || work.Height <= 0) return;
+
+                double maxW = Math.Max(640, work.Width - 24);
+                double maxH = Math.Max(480, work.Height - 24);
+
+                if (MinWidth > maxW) MinWidth = maxW;
+                if (MinHeight > maxH) MinHeight = maxH;
+                if (Width > maxW) Width = maxW;
+                if (Height > maxH) Height = maxH;
+
+                Left = work.Left + Math.Max(0, (work.Width - Width) / 2);
+                Top = work.Top + Math.Max(0, (work.Height - Height) / 2);
+            }
+            catch { }
+        }
+
         private void StartAmbientLightMotion()
         {
+            // Skip continuous ambient orb animation on software-rendered / RDP / low-tier GPU environments
+            if ((RenderCapability.Tier >> 16) == 0 || SystemParameters.IsRemoteSession)
+            {
+                return;
+            }
             var sb = new Storyboard { RepeatBehavior = RepeatBehavior.Forever, AutoReverse = true };
             var ease = new SineEase { EasingMode = EasingMode.EaseInOut };
 
