@@ -80,7 +80,7 @@
                                    RenderOptions.BitmapScalingMode="HighQuality" VerticalAlignment="Center"/>
                             <StackPanel VerticalAlignment="Center">
                                 <TextBlock Text="AeroClean" FontSize="17.5" FontWeight="Bold" Foreground="{StaticResource TextPrimaryBrush}"/>
-                                <TextBlock Text="Aero Studio · v1.1" FontSize="11" Foreground="{StaticResource TextMutedBrush}" Margin="0,1,0,0"/>
+                                <TextBlock Text="Aero Studio · v1.2.1" FontSize="11" Foreground="{StaticResource TextMutedBrush}" Margin="0,1,0,0"/>
                             </StackPanel>
                         </StackPanel>
 
@@ -201,7 +201,7 @@
 
                             <Ellipse x:Name="StatusDot" Grid.Column="0" Width="7" Height="7" Fill="#E4E4E7"
                                      VerticalAlignment="Center" Margin="0,0,10,0"/>
-                            <TextBlock x:Name="BottomStatusText" Grid.Column="1" Text="AeroClean v1.1 已就绪"
+                            <TextBlock x:Name="BottomStatusText" Grid.Column="1" Text="AeroClean v1.2.1 已就绪"
                                        FontSize="12" Foreground="{StaticResource TextSecondaryBrush}"
                                        VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                             <Button Grid.Column="2" Content="详细日志" Style="{StaticResource GhostButtonStyle}"
@@ -653,7 +653,7 @@
                                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                                 <TextBlock Text="AeroClean" FontSize="22" FontWeight="Bold" Foreground="{StaticResource TextPrimaryBrush}"/>
                                                 <Border Background="#18FFFFFF" CornerRadius="10" Padding="9,2.5" Margin="10,0,0,0" VerticalAlignment="Center">
-                                                    <TextBlock Text="v1.1 · 极简零依赖" FontSize="11" FontWeight="SemiBold" Foreground="#D4D4D8"/>
+                                                    <TextBlock Text="v1.2.1 · 极简零依赖" FontSize="11" FontWeight="SemiBold" Foreground="#D4D4D8"/>
                                                 </Border>
                                             </StackPanel>
                                             <TextBlock Text="轻于云，灵动于界 —— Fly Beyond Your Desktop." FontSize="13"

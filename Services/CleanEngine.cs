@@ -728,8 +728,12 @@ namespace AeroClean.Services
                 if (string.IsNullOrEmpty(trimmed)) continue;
                 foreach (var ext in exts)
                 {
-                    string candidate = Path.Combine(trimmed, command + ext);
-                    if (File.Exists(candidate)) return candidate;
+                    try
+                    {
+                        string candidate = Path.Combine(trimmed, command + ext);
+                        if (File.Exists(candidate)) return candidate;
+                    }
+                    catch { }
                 }
             }
             return null;
@@ -758,9 +762,40 @@ namespace AeroClean.Services
             return list;
         }
 
+        private static void KillProcessTree(Process proc)
+        {
+            try
+            {
+                if (proc.HasExited) return;
+                int pid = proc.Id;
+                try
+                {
+                    using (var killer = Process.Start(new ProcessStartInfo
+                    {
+                        FileName = "taskkill.exe",
+                        Arguments = $"/F /T /PID {pid}",
+                        UseShellExecute = false,
+                        CreateNoWindow = true,
+                        WindowStyle = ProcessWindowStyle.Hidden
+                    }))
+                    {
+                        killer?.WaitForExit(3000);
+                    }
+                }
+                catch { }
+
+                try
+                {
+                    if (!proc.HasExited) proc.Kill();
+                }
+                catch { }
+            }
+            catch { }
+        }
+
         private static Task WaitForProcessExitAsync(Process proc, CancellationToken ct)
         {
-            var tcs = new TaskCompletionSource<bool>();
+            var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             proc.EnableRaisingEvents = true;
             proc.Exited += (_, __) => tcs.TrySetResult(true);
 
@@ -772,8 +807,7 @@ namespace AeroClean.Services
 
             var reg = ct.Register(() =>
             {
-                try { if (!proc.HasExited) proc.Kill(); }
-                catch { }
+                KillProcessTree(proc);
                 tcs.TrySetCanceled();
             });
 
@@ -788,7 +822,8 @@ namespace AeroClean.Services
             string fileName,
             string arguments,
             Action<string>? onOutput,
-            CancellationToken ct)
+            CancellationToken ct,
+            int timeoutSeconds = 180)
         {
             bool isBatch = fileName.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase) ||
                            fileName.EndsWith(".bat", StringComparison.OrdinalIgnoreCase);
@@ -806,40 +841,72 @@ namespace AeroClean.Services
 
             string? lastOutput = null;
             string? lastError = null;
+            var outputLock = new object();
 
-            using (var proc = new Process { StartInfo = psi })
+            using (var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
             {
-                proc.OutputDataReceived += (_, e) =>
-                {
-                    if (!string.IsNullOrWhiteSpace(e.Data))
-                    {
-                        string trimmed = e.Data.Trim();
-                        lastOutput = trimmed;
-                        onOutput?.Invoke(trimmed);
-                    }
-                };
-                proc.ErrorDataReceived += (_, e) =>
-                {
-                    if (!string.IsNullOrWhiteSpace(e.Data))
-                    {
-                        string trimmed = e.Data.Trim();
-                        lastError = trimmed;
-                        onOutput?.Invoke(trimmed);
-                    }
-                };
+                if (timeoutSeconds > 0)
+                    linkedCts.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
 
-                proc.Start();
-                proc.BeginOutputReadLine();
-                proc.BeginErrorReadLine();
-
-                await WaitForProcessExitAsync(proc, ct);
-                proc.WaitForExit();
-                return new CommandExecutionResult
+                using (var proc = new Process { StartInfo = psi })
                 {
-                    ExitCode = proc.ExitCode,
-                    LastOutputLine = lastOutput,
-                    LastErrorLine = lastError
-                };
+                    proc.OutputDataReceived += (_, e) =>
+                    {
+                        if (!string.IsNullOrWhiteSpace(e.Data))
+                        {
+                            string trimmed = e.Data.Trim();
+                            lock (outputLock) { lastOutput = trimmed; }
+                            try { onOutput?.Invoke(trimmed); } catch { }
+                        }
+                    };
+                    proc.ErrorDataReceived += (_, e) =>
+                    {
+                        if (!string.IsNullOrWhiteSpace(e.Data))
+                        {
+                            string trimmed = e.Data.Trim();
+                            lock (outputLock) { lastError = trimmed; }
+                            try { onOutput?.Invoke(trimmed); } catch { }
+                        }
+                    };
+
+                    proc.Start();
+                    proc.BeginOutputReadLine();
+                    proc.BeginErrorReadLine();
+
+                    try
+                    {
+                        await WaitForProcessExitAsync(proc, linkedCts.Token).ConfigureAwait(false);
+                        // Bound wait so orphaned child processes holding stdout/stderr handles never hang forever
+                        proc.WaitForExit(3000);
+                    }
+                    catch (OperationCanceledException) when (!ct.IsCancellationRequested && linkedCts.IsCancellationRequested)
+                    {
+                        try { proc.CancelOutputRead(); } catch { }
+                        try { proc.CancelErrorRead(); } catch { }
+                        KillProcessTree(proc);
+                        throw new TimeoutException($"命令 {Path.GetFileName(fileName)} 执行超时（超过 {timeoutSeconds} 秒），已自动中止。");
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        try { proc.CancelOutputRead(); } catch { }
+                        try { proc.CancelErrorRead(); } catch { }
+                        KillProcessTree(proc);
+                        throw;
+                    }
+
+                    int exitCode = -1;
+                    try { exitCode = proc.HasExited ? proc.ExitCode : -1; } catch { }
+
+                    lock (outputLock)
+                    {
+                        return new CommandExecutionResult
+                        {
+                            ExitCode = exitCode,
+                            LastOutputLine = lastOutput,
+                            LastErrorLine = lastError
+                        };
+                    }
+                }
             }
         }
 
@@ -870,30 +937,30 @@ namespace AeroClean.Services
             if (!Directory.Exists(wuPath)) return CleanOperationResult.Empty;
 
             var servicesToRestore = new List<string>();
-            foreach (var svc in new[] { "wuauserv", "bits" })
-            {
-                if (await IsServiceRunningAsync(svc, ct))
-                {
-                    log($"暂停服务 {svc}...");
-                    var stopRes = await RunHiddenCommandWithResultAsync("sc.exe", $"stop {svc}", null, ct);
-                    // 0 = success, 1062 = already stopped
-                    if (stopRes.ExitCode == 0)
-                    {
-                        servicesToRestore.Add(svc);
-                    }
-                    else if (stopRes.ExitCode != 1062)
-                    {
-                        log($"[警告] 暂停服务 {svc} 返回退出码 {stopRes.ExitCode}，部分更新文件可能被占用。");
-                    }
-                }
-            }
-
-            if (servicesToRestore.Count > 0)
-                await Task.Delay(1200, ct);
-
             try
             {
-                return ClearDirectoryContents(wuPath, ct);
+                foreach (var svc in new[] { "wuauserv", "bits" })
+                {
+                    if (await IsServiceRunningAsync(svc, ct).ConfigureAwait(false))
+                    {
+                        log($"暂停服务 {svc}...");
+                        var stopRes = await RunHiddenCommandWithResultAsync("sc.exe", $"stop {svc}", null, ct, timeoutSeconds: 30).ConfigureAwait(false);
+                        // 0 = success, 1062 = already stopped
+                        if (stopRes.ExitCode == 0)
+                        {
+                            servicesToRestore.Add(svc);
+                        }
+                        else if (stopRes.ExitCode != 1062)
+                        {
+                            log($"[警告] 暂停服务 {svc} 返回退出码 {stopRes.ExitCode}，部分更新文件可能被占用。");
+                        }
+                    }
+                }
+
+                if (servicesToRestore.Count > 0)
+                    await Task.Delay(1200, ct).ConfigureAwait(false);
+
+                return await Task.Run(() => ClearDirectoryContents(wuPath, ct), ct).ConfigureAwait(false);
             }
             finally
             {
@@ -902,7 +969,7 @@ namespace AeroClean.Services
                     log($"恢复服务 {svc}...");
                     try
                     {
-                        var startRes = await RunHiddenCommandWithResultAsync("sc.exe", $"start {svc}", null, CancellationToken.None);
+                        var startRes = await RunHiddenCommandWithResultAsync("sc.exe", $"start {svc}", null, CancellationToken.None, timeoutSeconds: 30).ConfigureAwait(false);
                         if (startRes.ExitCode != 0 && startRes.ExitCode != 1056)
                             log($"[警告] 恢复服务 {svc} 返回退出码 {startRes.ExitCode}。");
                     }
@@ -917,13 +984,14 @@ namespace AeroClean.Services
         public static async Task<CleanOperationResult> CleanDeliveryOptimizationAsync(Action<string> log, CancellationToken ct)
         {
             string doCachePath = Path.Combine(WindowsDir, "ServiceProfiles", "NetworkService", "AppData", "Local", "Microsoft", "Windows", "DeliveryOptimization", "Cache");
-            long estimated = GetDirectorySize(doCachePath, ct);
+            long estimated = await Task.Run(() => GetDirectorySize(doCachePath, ct), ct).ConfigureAwait(false);
             var (beforeFree, _) = GetSystemDriveSpace();
             var res = await RunHiddenCommandWithResultAsync(
                 "powershell.exe",
                 "-NoProfile -Command \"Delete-DeliveryOptimizationCache -Force -ErrorAction Stop\"",
                 line => log($"[DO] {line}"),
-                ct);
+                ct,
+                timeoutSeconds: 120).ConfigureAwait(false);
             EnsureCommandSucceeded(res, "传递优化缓存清理");
             var (afterFree, _) = GetSystemDriveSpace();
             return new CleanOperationResult
@@ -941,25 +1009,25 @@ namespace AeroClean.Services
             if (!Directory.Exists(CbsLogsPath)) return CleanOperationResult.Empty;
 
             bool tiStoppedByUs = false;
-            bool tiWasRunning = await IsServiceRunningAsync("TrustedInstaller", ct);
-            if (tiWasRunning)
-            {
-                log("暂停服务 TrustedInstaller...");
-                var stopRes = await RunHiddenCommandWithResultAsync("sc.exe", "stop TrustedInstaller", null, ct);
-                if (stopRes.ExitCode == 0)
-                {
-                    tiStoppedByUs = true;
-                    await Task.Delay(1000, ct);
-                }
-                else if (stopRes.ExitCode != 1062)
-                {
-                    log($"[警告] 暂停 TrustedInstaller 返回退出码 {stopRes.ExitCode}，部分 CBS 日志可能被占用。");
-                }
-            }
-
             try
             {
-                return ClearDirectoryContents(CbsLogsPath, ct);
+                bool tiWasRunning = await IsServiceRunningAsync("TrustedInstaller", ct).ConfigureAwait(false);
+                if (tiWasRunning)
+                {
+                    log("暂停服务 TrustedInstaller...");
+                    var stopRes = await RunHiddenCommandWithResultAsync("sc.exe", "stop TrustedInstaller", null, ct, timeoutSeconds: 30).ConfigureAwait(false);
+                    if (stopRes.ExitCode == 0)
+                    {
+                        tiStoppedByUs = true;
+                        await Task.Delay(1000, ct).ConfigureAwait(false);
+                    }
+                    else if (stopRes.ExitCode != 1062)
+                    {
+                        log($"[警告] 暂停 TrustedInstaller 返回退出码 {stopRes.ExitCode}，部分 CBS 日志可能被占用。");
+                    }
+                }
+
+                return await Task.Run(() => ClearDirectoryContents(CbsLogsPath, ct), ct).ConfigureAwait(false);
             }
             finally
             {
@@ -968,7 +1036,7 @@ namespace AeroClean.Services
                     log("恢复服务 TrustedInstaller...");
                     try
                     {
-                        var startRes = await RunHiddenCommandWithResultAsync("sc.exe", "start TrustedInstaller", null, CancellationToken.None);
+                        var startRes = await RunHiddenCommandWithResultAsync("sc.exe", "start TrustedInstaller", null, CancellationToken.None, timeoutSeconds: 30).ConfigureAwait(false);
                         if (startRes.ExitCode != 0 && startRes.ExitCode != 1056)
                             log($"[警告] 恢复 TrustedInstaller 返回退出码 {startRes.ExitCode}。");
                     }
@@ -1179,18 +1247,25 @@ namespace AeroClean.Services
         public static async Task<CleanOperationResult> CleanOldDriversAsync(Action<string> log, CancellationToken ct)
         {
             var (beforeFree, _) = GetSystemDriveSpace();
-            var dirResult = CleanOperationResult.Empty;
-
-            foreach (var dir in GetUnpackedDriverDirs())
+            var dirResult = await Task.Run(() =>
             {
-                ct.ThrowIfCancellationRequested();
-                log($"清理驱动解压残留：{dir}");
-                dirResult += ClearDirectoryContents(dir, ct);
-            }
+                var acc = CleanOperationResult.Empty;
+                foreach (var dir in GetUnpackedDriverDirs())
+                {
+                    ct.ThrowIfCancellationRequested();
+                    log($"清理驱动解压残留：{dir}");
+                    acc += ClearDirectoryContents(dir, ct);
+                }
+                return acc;
+            }, ct).ConfigureAwait(false);
 
             // Enumerate third-party OEM drivers and safely remove older duplicate versions (without /force)
             var lines = new List<string>();
-            var enumRes = await RunHiddenCommandWithResultAsync("pnputil.exe", "/enum-drivers", line => lines.Add(line), ct);
+            var linesLock = new object();
+            var enumRes = await RunHiddenCommandWithResultAsync("pnputil.exe", "/enum-drivers", line =>
+            {
+                lock (linesLock) { lines.Add(line); }
+            }, ct, timeoutSeconds: 120).ConfigureAwait(false);
             EnsureCommandSucceeded(enumRes, "pnputil 枚举驱动");
 
             var driverEntries = ParsePnpUtilDrivers(lines);
@@ -1209,7 +1284,7 @@ namespace AeroClean.Services
                     ct.ThrowIfCancellationRequested();
                     string oem = ordered[i].PublishedName;
                     log($"尝试移除旧版驱动包：{oem} ({ordered[i].OriginalName})");
-                    var delRes = await RunHiddenCommandWithResultAsync("pnputil.exe", $"/delete-driver {oem}", null, ct);
+                    var delRes = await RunHiddenCommandWithResultAsync("pnputil.exe", $"/delete-driver {oem}", null, ct, timeoutSeconds: 60).ConfigureAwait(false);
                     if (delRes.Succeeded)
                     {
                         removedCount++;
@@ -1316,8 +1391,18 @@ namespace AeroClean.Services
                     string? custom = key?.GetValue("FileSavePath") as string;
                     if (!string.IsNullOrWhiteSpace(custom) && !custom!.Equals("MyDocument:", StringComparison.OrdinalIgnoreCase))
                     {
-                        wechatRoots.Add(Path.Combine(custom, "WeChat Files"));
-                        wechatRoots.Add(Path.Combine(custom, "xwechat_files"));
+                        string trimmedCustom = custom!.TrimEnd('\\', '/');
+                        string leafName = Path.GetFileName(trimmedCustom);
+                        if (leafName.Equals("WeChat Files", StringComparison.OrdinalIgnoreCase) ||
+                            leafName.Equals("xwechat_files", StringComparison.OrdinalIgnoreCase))
+                        {
+                            wechatRoots.Add(trimmedCustom);
+                        }
+                        else
+                        {
+                            wechatRoots.Add(Path.Combine(trimmedCustom, "WeChat Files"));
+                            wechatRoots.Add(Path.Combine(trimmedCustom, "xwechat_files"));
+                        }
                     }
                 }
             }
@@ -1443,7 +1528,7 @@ namespace AeroClean.Services
         public static async Task<CleanOperationResult> CleanWindowsOldAsync(Action<string> log, CancellationToken ct)
         {
             if (!HasWindowsOld()) return CleanOperationResult.Empty;
-            long estimated = GetDirectorySize(WindowsOldPath, ct);
+            long estimated = await Task.Run(() => GetDirectorySize(WindowsOldPath, ct), ct).ConfigureAwait(false);
             var (beforeFree, _) = GetSystemDriveSpace();
             const string regPath = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\VolumeCaches\Previous Installations";
             const string flagName = "StateFlags0099";
@@ -1475,7 +1560,7 @@ namespace AeroClean.Services
                 }
 
                 log("正在调用 Windows 磁盘清理引擎安全移除 Windows.old，请耐心等待...");
-                var res = await RunHiddenCommandWithResultAsync("cleanmgr.exe", "/sagerun:99", null, ct);
+                var res = await RunHiddenCommandWithResultAsync("cleanmgr.exe", "/sagerun:99", null, ct, timeoutSeconds: 900).ConfigureAwait(false);
                 EnsureCommandSucceeded(res, "Windows.old 磁盘清理 (cleanmgr)");
             }
             finally
@@ -1522,6 +1607,7 @@ namespace AeroClean.Services
         {
             var (beforeFree, _) = GetSystemDriveSpace();
             var ids = new List<string>();
+            var idsLock = new object();
 
             // Query shadow copies sorted oldest -> newest
             string psCmd =
@@ -1531,8 +1617,10 @@ namespace AeroClean.Services
             {
                 string trimmed = line.Trim();
                 if (trimmed.StartsWith("{") && trimmed.EndsWith("}"))
-                    ids.Add(trimmed);
-            }, ct);
+                {
+                    lock (idsLock) { ids.Add(trimmed); }
+                }
+            }, ct, timeoutSeconds: 120).ConfigureAwait(false);
             EnsureCommandSucceeded(queryRes, "查询系统还原点");
 
             if (ids.Count <= 1)
@@ -1552,7 +1640,7 @@ namespace AeroClean.Services
                 ct.ThrowIfCancellationRequested();
                 string shadowId = ids[i];
                 log($"删除旧还原点：{shadowId}");
-                var delRes = await RunHiddenCommandWithResultAsync("vssadmin.exe", $"delete shadows /shadow={shadowId} /quiet", line => log($"[vssadmin] {line}"), ct);
+                var delRes = await RunHiddenCommandWithResultAsync("vssadmin.exe", $"delete shadows /shadow={shadowId} /quiet", line => log($"[vssadmin] {line}"), ct, timeoutSeconds: 120).ConfigureAwait(false);
                 if (!delRes.Succeeded)
                 {
                     failedCount++;
